@@ -16,6 +16,7 @@
 pub mod dho;
 pub mod pipe;
 pub mod policy;
+pub mod profile;
 
 use crate::model::{Coupling, GenCh, Model, NCH, NGEN};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -87,6 +88,13 @@ pub trait Board: Sync + 'static {
     /// `oos-dsp` for a board that brings none.
     fn kernels(&self) -> &'static oos_dsp::kernels::Kernels {
         &oos_dsp::kernels::REFERENCE
+    }
+
+    /// The hardware and service profile the draw pipeline is to size its hot structures and its plan against (ADR
+    /// 0088 decision 9). `profile::SAFE` for a board that brings none. Declared and shown on System info so far; no
+    /// scheduling or sizing reads it yet.
+    fn profile(&self) -> &'static profile::Profile {
+        &profile::SAFE
     }
 
     // ---- acquisition
