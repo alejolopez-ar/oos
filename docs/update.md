@@ -309,6 +309,14 @@ and put into its slot by the frame loop, which answers then; while one is parsed
 4. Rollback test: `oos-update rollback --execute`, power-cycle, check the build in About.
 5. Time of `install` (two 31 MB writes plus read-back on the SD card) and of the upload over 100 Mbit.
 
+## Progress output
+
+Closing the command's stdout reader does not interrupt an install, rollback, boot selection or cleanup.
+After the first output error the updater drops further stdout; errors other than a broken pipe are reported
+once on stderr, also without panicking if that reader has closed. The exit status remains the command's result.
+This protects reporting only. Storage failures still follow the existing update error and rollback paths.
+This behaviour is host-tested with closed sockets and injected partial writes, not yet verified on hardware.
+
 ## Kexec payload and watchdog margin
 
 Both loaders count the kernel file, complete initrd and supplied DTB before loading and refuse an arithmetic
