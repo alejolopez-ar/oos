@@ -327,6 +327,7 @@ impl SlowRun {
                 fixed_ti: None,
                 hw_avg: false,
                 basic: Default::default(),
+                range: super::decode::ranges(s),
             }
         } else {
             let len = self.ring.iter().map(|r| r.len()).max().unwrap_or(0);
@@ -353,6 +354,7 @@ impl SlowRun {
                 fixed_ti: None,
                 hw_avg: false,
                 basic: Default::default(),
+                range: super::decode::ranges(s),
             }
         }
     }
