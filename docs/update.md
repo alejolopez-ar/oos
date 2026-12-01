@@ -405,3 +405,8 @@ reports only a size match and labels it as a staged candidate rather than a roll
 
 Preserving the running device tree is best-effort at startup. An unavailable card reports the failure and leaves
 reconciliation and trial-start counting active; it cannot end startup before those operations.
+
+### Startup setup stability
+
+See [automatic startup setup storage](architecture.md#automatic-startup-setup-storage) for the stability window,
+worker lifetime and shutdown ordering. This policy is host-tested, not yet verified on hardware.

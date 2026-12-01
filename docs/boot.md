@@ -220,3 +220,8 @@ overrides it for trials.
 
 An update uses a kexec restart only when the running board script advertises safe teardown with
 `has-kexec-quiesce`. Otherwise it installs directly and requires a power-cycle. See [the update procedure](update.md).
+
+### Startup setup promotion
+
+See [automatic startup setup storage](architecture.md#automatic-startup-setup-storage) for the stability window,
+worker lifetime and shutdown ordering. This policy is host-tested, not yet verified on hardware.
