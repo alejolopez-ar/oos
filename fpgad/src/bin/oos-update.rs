@@ -27,6 +27,7 @@
 //!                                          yet (hal target `variants`; docs/install-usb.md 4)
 //!   oos-update confirm                     end the trial by hand (the watcher normally does it); only once the image
 //!                                          on trial runs
+//!   oos-update disarm                      early boot: restore stock selection, without update state
 //!   oos-update arm                         select OOS for the next power-on: only a valid image in recovery, never
 //!                                          while an update job runs (oos-boot-oos-again)
 //!   oos-update mode oneshot|persist        oneshot (default): every power-on after an OOS start boots stock;
@@ -111,17 +112,9 @@ fn open_card(a: &Args, write: bool) -> Card {
     try_open_card(a, write).unwrap_or_else(|e| die(&e))
 }
 
-/// `open_card` for a caller that goes on without the card.
+/// Open without exiting, so callers such as interrupted-install reconciliation can keep booting.
 fn try_open_card(a: &Args, write: bool) -> Result<Card, String> {
     let path = a.val("--card").unwrap_or("/dev/mmcblk0");
-    if path == "/dev/mmcblk0" {
-        // the boot card of this board, as oos-oneshot checks
-        let ctl = oos_hal::target::ACTIVE.card_controller;
-        let dev = std::fs::canonicalize("/sys/block/mmcblk0/device").ok();
-        if !dev.is_some_and(|d| d.to_string_lossy().contains(ctl)) {
-            return Err(format!("mmcblk0 is not the SD card on {}: not touching it", ctl));
-        }
-    }
     Card::open(Path::new(path), write).map_err(|e| format!("{}: {}", path, e))
 }
 
@@ -154,7 +147,7 @@ fn gel_install(a: &Args) {
     println!("card {}", path);
     let vendor = std::fs::read(a.val("--vendor").unwrap_or("/rigol/data/vendor.bin")).ok();
     let mut c = Card::open(Path::new(&path), opt.execute).unwrap_or_else(|e| die(&format!("{}: {}", path, e)));
-    let keys = keys(a, a.val("--card").is_some());
+    let keys = keys(a, c.is_file().unwrap_or_else(|e| die(&e.to_string())));
     let r = update::first::first_install(&mut c, &p, &keys, Path::new(save), vendor.as_deref(), &opt, &mut |l| {
         println!("{}", l)
     });
@@ -237,6 +230,10 @@ fn main() {
                 Err(e) => die(&e),
             }
         }
+        "disarm" => {
+            open_card(&a, true).disarm_oos().unwrap_or_else(|e| die(&e));
+            println!("next boot: stock");
+        }
         "arm" => {
             need_data(&a);
             let mut c = open_card(&a, true);
@@ -294,7 +291,7 @@ fn install(a: &Args) {
     let p = read_file(f);
     let opt = InstallOpt { execute: a.flag("--execute"), downgrade: a.flag("--downgrade"), force: a.flag("--force") };
     let mut c = open_card(a, opt.execute);
-    let test_card = a.val("--card").is_some_and(|c| c != "/dev/mmcblk0");
+    let test_card = c.is_file().unwrap_or_else(|e| die(&e.to_string()));
     let keys = keys(a, test_card);
     let sp = state_path(a);
     let announced = pkg::verify_header(&p, &keys).is_ok_and(|h| kexec::announced(&h.manifest));
