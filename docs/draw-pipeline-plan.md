@@ -25,6 +25,40 @@ decoded record; merge is spread over the records of its hand-overs.
 - The decode is 5 to 25 %. CPU time is 75 to 95 % of wall time.
 - The share of pictures that show no new frame varies from 0 to 20 % between runs of the same view.
 
+## Benchmark plan
+
+Acquisition blind time is the fraction of wall time not covered by acquired records, including records that are
+later dropped before drawing. For fixed, non-overlapping record spans, estimate it as `1 - acq_s * record_span`.
+This differs from the displayed-record blind time in [First Steps](../wiki/First-Steps.md#waveforms-a-second): the
+screen's coverage uses records that reach the screen (`used_s`), so dropped records reduce that coverage too.
+Report both estimates together; neither is a direct count of missed trigger-qualified events.
+
+Take record span in seconds from the acquired sample count divided by the acquisition sample rate, not from the
+screen width. The bench already records these as `mdep` and `srate`; use their applied values for each view and keep
+them fixed during the observation interval. For example, 100 kpts at 2.5 MSa/s spans 40 ms, while the screen
+spans 20 ms at 2 ms/div. Report the interval, acquired and shown counts, sample count and sample rate so the
+arithmetic can be checked. Stage CPU time and pictures a second alone do not measure either blind-time estimate.
+
+Reuse the existing `tools/device-bench.py` views: `1ch-200ns`, `1ch-1us`, `1ch-10us`, `2ch-1us`, `4ch-1us`, and
+`1ch-100us` or `1ch-1ms` as the slow cell. These cover 1, 2 and 4 channels. Use each view exactly as the bench
+defines it, including its signal, sweep, channel set and the Dots display default after each `*RST`. The input is
+a 100 kHz square of 0 to 3.3 V on CH1, with 1 V/div on CH1, Normal acquisition and CH1 edge trigger. Record the
+build and FPGA image used, and any departure from those settings.
+The [waveform performance procedure](device-testing.md#waveform-performance) defines the setup and observation.
+
+For blind-time improvement claims, compare before and after on the same unit, with the same input and settings,
+on one boot, and keep both results and their evidence here. This paired rule applies only to these blind-time
+estimates. The other benchmark fields and release regression checks continue to use the recorded board baselines
+in `tools/bench/`, as described in the waveform performance procedure; those may come from an earlier boot.
+
+## Benchmark status
+
+The stage CPU figures above are the measured basis, not blind-time baselines. No blind-time results are recorded yet.
+`tools/device-bench.py` already measures `acq_s` and `used_s` and records sample count and rate. Adding the two coverage
+estimates needs arithmetic over those values, not a new hardware measurement. Reporting that arithmetic in the bench
+is a follow-up to this documentation-only change; it must record the required cells and paired baselines here before
+claiming an improvement.
+
 ## Hardware figures of the DHO800/DHO900
 
 - Not yet verified on hardware, from the SoC's documentation: 64-byte lines, 32 KiB L1 data cache per core, 512 KiB
