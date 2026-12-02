@@ -281,11 +281,28 @@ struct StepTake {
     /// of `got`, the frames folded into the Average and not drawn (`step_average_frames`): they count as acquired, not
     /// in the picture's grading
     folded: usize,
+    /// of `folded`, the frames that are also in `reread`
+    folded_reread: usize,
     ta: f32,
     td: f32,
     renew: Renew,
     deep_raw: bool,
     raw_rec: Option<Record>,
+    /// the deposit workers held a batch they had not handed on when the step looked (`Pipe::busy`, before the merge)
+    late: bool,
+    /// nanoseconds from feeding the oldest batch the step merged to the merge (`Merged::oldest`)
+    latency: Option<u64>,
+}
+
+impl StepTake {
+    /// What the step's picture shows (`stages::Picture::of`): `fresh` when a newly acquired frame was drawn, not only
+    /// folded into the Average or read again; `late` when the workers still held a batch, or when newly acquired
+    /// frames were only folded and wait for the next record to show in the picture.
+    fn picture(&self) -> (bool, bool) {
+        let drawn = self.got - self.folded;
+        let fresh = drawn > self.reread - self.folded_reread;
+        (fresh, self.late || (!fresh && self.folded > self.folded_reread))
+    }
 }
 
 impl Ui {
@@ -340,18 +357,22 @@ impl Ui {
         self.step_refresh(dt_wall);
         let live = self.m.n_on() > 0 || self.m.la_on();
         // a source started in STOP (replay) still shows its first record, unless the screen was cleared
-        if !self.record_mode()
+        let (session, mut drew) = (self.record_mode(), (false, false, None));
+        if !session
             && live
             && (self.m.run == RunState::Run
                 || self.stop.final_until.is_some()
                 || (self.last[0].is_none() && !self.cleared))
         {
-            self.step_live(dt_wall, persist, hw_seg);
-        } else if !self.record_mode() {
+            drew = self.step_live(dt_wall, persist, hw_seg);
+        } else if !session {
             // stopped: the whole stored record for the view shown (read again by the thread, `stop_replay`), then
             // redraw the stored record with the current scale/offset
             self.step_stopped_redraw();
         }
+        // what this step's picture shows (`:SYSTem:PIPeline:PICTures?`, ADR 0088 decision 7)
+        let shows = live && self.last[0].is_some();
+        crate::stages::pictures().add(crate::stages::Picture::of(session, drew.0, shows, drew.1), drew.2);
         if self.seen.view != self.m.view {
             self.seen.view = self.m.view;
             if self.m.view != AView::Scope {
@@ -520,8 +541,9 @@ impl Ui {
         }
     }
 
-    /// The records of this step: the fast path, the record loop, the rates and the measurement of the newest.
-    fn step_live(&mut self, dt_wall: f64, persist: f32, hw_seg: bool) {
+    /// The records of this step: the fast path, the record loop, the rates and the measurement of the newest. Returns
+    /// whether a newly acquired frame was drawn, whether the workers were late, and the latency of the merged batches.
+    fn step_live(&mut self, dt_wall: f64, persist: f32, hw_seg: bool) -> (bool, bool, Option<u64>) {
         if self.m.run == RunState::Run {
             if let Some(capture) = self.stop.raw.take() {
                 self.last[0] = Some(capture);
@@ -572,11 +594,14 @@ impl Ui {
             got: 0,
             reread: 0,
             folded: 0,
+            folded_reread: 0,
             ta: 0.0,
             td: 0.0,
             renew,
             deep_raw: crate::deepmeas::want(&self.m).is_some(),
             raw_rec: None,
+            late: false,
+            latency: None,
         };
         if !fast {
             if let Some(p) = crate::drawpipe::pipe() {
@@ -599,6 +624,8 @@ impl Ui {
         }
         self.step_rates(&take, dt_wall, persist);
         self.step_measure(&mut take);
+        let (fresh, late) = take.picture();
+        (fresh, late, take.latency)
     }
 
     /// A new time base, delay, zoom, vertical scale, offset or channel while running and no record came: the held
@@ -630,6 +657,8 @@ impl Ui {
     /// Fast display path: the queued frames straight into the phosphor map, and the batch pipeline's merge.
     fn step_fast_frames(&mut self, take: &mut StepTake) {
         let t0 = std::time::Instant::now();
+        // read before the merge: a batch fed later was not there when the step looked
+        take.late = crate::drawpipe::pipe().is_some_and(|p| p.busy());
         let frames = self.src.drain_newest(self.fast_max());
         if self.m.acq == AcqMode::Average {
             self.step_average_frames(take, frames, t0);
@@ -678,6 +707,7 @@ impl Ui {
                 self.m.status = TrigStatus::Triggered;
             }
             take.got += d.frames as usize;
+            take.latency = d.oldest.map(|t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
             self.mstat_fold(&d.folds);
             take.td += t1.elapsed().as_secs_f32() * 1000.0;
         }
@@ -692,7 +722,8 @@ impl Ui {
         // the deposit workers fold the other frames of the batches in runs (`drawpipe::average`)
         let runs = crate::drawpipe::pipe().map(|p| self.average_runs(p)).unwrap_or_default();
         let n = frames.len() + runs.iter().map(|r| r.frames).sum::<usize>();
-        take.reread += frames.iter().filter(|f| f.reread).count();
+        let rereads = frames.iter().filter(|f| f.reread).count();
+        (take.reread, take.folded_reread) = (take.reread + rereads, take.folded_reread + rereads);
         if n > 0 && self.fold_average(frames, runs, fast_helpers()) > 0 {
             self.m.status = TrigStatus::Triggered;
         }
@@ -1637,15 +1668,46 @@ mod rate_tests {
                 got: 1,
                 reread: 0,
                 folded: 0,
+                folded_reread: 0,
                 ta: 0.0,
                 td: 0.0,
                 renew: Renew::Keep,
                 deep_raw: false,
                 raw_rec: None,
+                late: false,
+                latency: None,
             };
             ui.step_rates(&take, 0.02, 1.0);
             assert!((ui.seen.rec_iv - 0.37).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn only_a_drawn_new_frame_makes_a_step_new() {
+        let take = |got, reread, folded, folded_reread, late| StepTake {
+            got,
+            reread,
+            folded,
+            folded_reread,
+            ta: 0.0,
+            td: 0.0,
+            renew: Renew::Keep,
+            deep_raw: false,
+            raw_rec: None,
+            late,
+            latency: None,
+        };
+        // a drawn new frame; one read again only; nothing
+        assert_eq!(take(1, 0, 0, 0, false).picture(), (true, false));
+        assert_eq!(take(1, 1, 0, 0, false).picture(), (false, false));
+        assert_eq!(take(0, 0, 0, 0, true).picture(), (false, true));
+        // Average: frames only folded wait for the next record (late); with the newest record drawn the step is new
+        assert_eq!(take(5, 0, 5, 0, false).picture(), (false, true));
+        assert_eq!(take(6, 0, 5, 0, false).picture(), (true, false));
+        // a re-read frame folded is neither new nor waiting; one drawn next to it does not make it new either
+        assert_eq!(take(1, 1, 1, 1, false).picture(), (false, false));
+        assert_eq!(take(2, 2, 1, 1, false).picture(), (false, false));
+        assert_eq!(take(3, 1, 1, 1, false).picture(), (true, false));
     }
 
     #[test]
@@ -1661,11 +1723,14 @@ mod rate_tests {
             got: 0,
             reread: 0,
             folded: 0,
+            folded_reread: 0,
             ta: 0.0,
             td: 0.0,
             renew: Renew::Keep,
             deep_raw: false,
             raw_rec: None,
+            late: false,
+            latency: None,
         };
         // Empty polls between the request and the capture must retain the exclusion.
         ui.step_rates(&take, 0.02, 1.0);
