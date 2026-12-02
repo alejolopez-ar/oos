@@ -392,7 +392,7 @@ impl Source {
             let mut g = hw(shared);
             m.hw_stamp = m.hw_stamp.wrapping_add(1);
             g.stamp = m.hw_stamp;
-            g.queue.clear();
+            g.discard_queue(crate::board::pipe::Cause::ObsoleteView, crate::board::pipe::counters());
             g.stop_view = None;
             g.replay = None;
         }
@@ -428,7 +428,7 @@ impl Source {
                 m.hw_stamp = m.hw_stamp.wrapping_add(1);
             }
             if (g.hold && !hold) || (!hold && g.stamp != m.hw_stamp) {
-                g.queue.clear();
+                g.discard_queue(crate::board::pipe::Cause::ObsoleteView, crate::board::pipe::counters());
             }
             publish_hw(&mut g, m);
             if !hold {
@@ -787,12 +787,7 @@ fn acquire_hw(m: &Model, shared: &crate::board::HwShared, seen: &mut u64) -> Opt
     (g.stop_view, g.replay) = (None, None);
     // Only records of this accepted request can become a capture.
     // SINGLE takes nothing from before the key press
-    let fresh = loop {
-        match g.queue.pop_front() {
-            Some(f) if f.stamp != m.hw_stamp => continue,
-            f => break f,
-        }
-    };
+    let fresh = g.pop_current(m.hw_stamp, crate::board::pipe::counters());
     let Some(f) = fresh else {
         // a SINGLE scan is complete and SINGLE was pressed again: next sweep
         if g.halted {
@@ -989,6 +984,7 @@ fn acquire_replay(
     let basic = std::array::from_fn(|c| crate::board::BasicStats::of(&native[c]));
     let native_len = native[0].len();
     let frame = std::sync::Arc::new(crate::board::Frame {
+        reread: false,
         range: Default::default(),
         seq: 1,
         dt: xinc,
@@ -1576,15 +1572,15 @@ fn drain_queue(g: &mut crate::board::Shared, max: usize, c: &crate::board::pipe:
     // the thread decodes no more than this of a batch (the record takes one more)
     g.take = max + 1;
     let stamp = g.stamp;
-    let queued = g.queue.len();
+    // a re-read frame was never an acquisition of its own: it leaves uncounted (`Frame::reread`)
+    let stale = g.queue.iter().filter(|f| f.stamp != stamp && !f.reread).count() as u64;
     g.queue.retain(|f| f.stamp == stamp);
-    let stale = (queued - g.queue.len()) as u64;
     let n = g.queue.len().saturating_sub(1);
     let skip = n.saturating_sub(max);
-    g.queue.drain(..skip);
-    g.dropped += stale + skip as u64;
+    let untaken = g.queue.drain(..skip).filter(|f| !f.reread).count() as u64;
+    g.dropped += stale + untaken;
     c.exclude(Cause::ObsoleteView, stale);
-    c.exclude(Cause::NotTaken, skip as u64);
+    c.exclude(Cause::NotTaken, untaken);
     g.queue.drain(..n - skip).collect()
 }
 
@@ -1611,6 +1607,25 @@ mod request_tests {
         let (named, total) = c.by_cause();
         assert_eq!((named[Cause::ObsoleteView as usize], named[Cause::NotTaken as usize], total), (2, 2, 4));
         assert_eq!((g.dropped, c.read().2), (4, 4));
+    }
+
+    /// A re-read frame (STOP's raw read of the newest frame) leaves the drain uncounted, stale or not taken: it was
+    /// never an acquisition of its own (a STOP held setting change can move the stamp past it).
+    #[test]
+    fn the_drain_never_counts_a_reread() {
+        use crate::board::pipe::Counters;
+        let c = Counters::default();
+        let mut g = crate::board::Shared { stamp: 2, ..Default::default() };
+        let frame = |stamp, reread| crate::board::Frame { stamp, reread, ..Default::default() };
+        // a stale re-read, one current acquired frame: nothing is counted, the current frame stays as the newest
+        g.queue.extend([frame(1, true), frame(2, false)]);
+        assert!(drain_queue(&mut g, 3, &c).is_empty());
+        assert_eq!((c.by_cause().1, g.dropped, g.queue.len()), (0, 0, 1));
+        // a current re-read among frames the screen does not take: also not counted
+        g.queue.clear();
+        g.queue.extend([frame(2, true), frame(2, false), frame(2, false), frame(2, false)]);
+        assert_eq!(drain_queue(&mut g, 1, &c).len(), 1);
+        assert_eq!((c.by_cause().1, g.dropped), (1, 1));
     }
 
     #[test]
