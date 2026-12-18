@@ -234,12 +234,14 @@ impl Ui {
                 let n = n_ch();
                 let i = self.m.trig_line().map_or(self.m.trig_src, |l| n + l as usize) as i32;
                 let k = (i + d).rem_euclid((n + 16) as i32) as usize;
-                if k < n {
-                    (self.m.trig_src, self.m.trig_la) = (k, None);
+                let accepted = if k < n {
+                    self.set_trigger_source(WaveId::Ch(k), false)
                 } else {
-                    self.m.trig_la = Some((k - n) as u8);
+                    self.set_trigger_line((k - n) as u8)
+                };
+                if accepted {
+                    self.settings_changed();
                 }
-                self.settings_changed();
                 return true;
             }
             Item::DecSrc | Item::DecSrc2 | Item::DecCs | Item::DecSrc4 if self.m.dec_on_la() => {
